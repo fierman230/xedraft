@@ -1,5 +1,7 @@
 # XeDraft v1: faster Qwen3.8-27B decoding on Intel Arc Pro B70 (llama.cpp, Vulkan)
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24689377.svg)](https://doi.org/10.5281/zenodo.24689377)
+
 *XeDraft was developed under the working name "HardwareNative". The `HN` in switch names (`GGML_VK_HN_*`, `HN_MTP_DRAFT_VOCAB`), tool names (`hn_*.py`) and patch comments comes from that name. They are kept unchanged so the published source matches the tested source exactly.*
 
 XeDraft is a set of **16 small, opt-in patches to [llama.cpp](https://github.com/ggml-org/llama.cpp)** (build `b12484`). They speed up one specific setup:
