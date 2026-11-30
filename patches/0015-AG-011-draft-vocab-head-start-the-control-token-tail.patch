@@ -1,0 +1,49 @@
+From 65496b3b47740f7ffe0c17c86a19c997068357c9 Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sun, 29 Nov 2026 02:31:51 +0000
+Subject: [PATCH 15/17] [AG-011] draft-vocab head: start the control-token tail
+ view on a 256-byte row boundary (Vulkan rejects misaligned view offsets; W11s
+ smoke assert)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/models/qwen35.cpp | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
+index 6f9099d72..139abf06e 100644
+--- a/src/models/qwen35.cpp
++++ b/src/models/qwen35.cpp
+@@ -691,16 +691,25 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
+             LLAMA_LOG_INFO("%s: HN MTP draft head scores ids [0, %lld) + %lld control ids of %lld\n", __func__,
+                            (long long) hn_draft_vocab, (long long) hn_tail, (long long) n_vocab_head);
+         }
++        // backends bind views at aligned offsets (Vulkan minStorageBufferOffsetAlignment <= 256), so start the tail
++        // view on a 256-byte row boundary; the few extra rows are ordinary tokens and are scored normally
++        int64_t tail_start = n_vocab_head - hn_tail;
++        while (tail_start > hn_draft_vocab && (tail_start * (int64_t) head_w->nb[1]) % 256 != 0) {
++            tail_start--;
++        }
+         ggml_tensor * cur_mm = build_hadamard_input(head_w, cur);
+         ggml_tensor * w_pre  = ggml_view_2d(ctx0, head_w, head_w->ne[0], hn_draft_vocab, head_w->nb[1], 0);
+         ggml_tensor * l_pre  = ggml_mul_mat(ctx0, w_pre, cur_mm);
+-        ggml_tensor * l_mid  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_vocab_head - hn_draft_vocab - hn_tail, cur->ne[1]), -INFINITY);
+-        ggml_tensor * logits = ggml_concat(ctx0, l_pre, l_mid, 0);
++        ggml_tensor * logits = l_pre;
+         if (prec_policy) {
+             prec_policy->apply(l_pre);
+         }
+-        if (hn_tail > 0) {
+-            ggml_tensor * w_tail = ggml_view_2d(ctx0, head_w, head_w->ne[0], hn_tail, head_w->nb[1], (n_vocab_head - hn_tail) * head_w->nb[1]);
++        if (tail_start > hn_draft_vocab) {
++            ggml_tensor * l_mid = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, tail_start - hn_draft_vocab, cur->ne[1]), -INFINITY);
++            logits = ggml_concat(ctx0, logits, l_mid, 0);
++        }
++        if (tail_start < n_vocab_head) {
++            ggml_tensor * w_tail = ggml_view_2d(ctx0, head_w, head_w->ne[0], n_vocab_head - tail_start, head_w->nb[1], tail_start * head_w->nb[1]);
+             ggml_tensor * l_tail = ggml_mul_mat(ctx0, w_tail, cur_mm);
+             if (prec_policy) {
+                 prec_policy->apply(l_tail);
+-- 
+2.56.1.windows.1
+

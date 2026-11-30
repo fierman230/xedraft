@@ -1,0 +1,35 @@
+{
+  "run_label": "stock-A",
+  "base_url": "http://127.0.0.1:19400",
+  "engine": {
+    "name": "llama.cpp",
+    "build": "b12484 + XeDraft v1 patches",
+    "backend": "Vulkan"
+  },
+  "model": {
+    "name": "Qwen3.8-27B",
+    "quant": "Q6_K",
+    "sha256": "fill in: Get-FileHash <model.gguf>"
+  },
+  "decoding": {
+    "mode": "mtp",
+    "draft_n_max": 3
+  },
+  "prefill_lengths": [512, 4096],
+  "decode_depths": [],
+  "decode_tokens": 1024,
+  "thinking": true,
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "vary_seed": true
+  },
+  "decode_prompts": {
+    "prose": "Write a clear, structured explanation of how a modern municipal water treatment plant purifies river water into safe drinking water, step by step.",
+    "code": "Write a complete Python module implementing an LRU cache class with get, put, resize and stats methods, including type annotations, docstrings, and unit tests.",
+    "json": "Return a valid JSON object (no markdown fences) with key 'cities' containing an array of 25 objects, each with integer id (1-25), name (string), lat (float), lon (float), and population (integer).",
+    "reasoning": "A scheduler assigns 6 tasks across 2 cores with dependency pairs (T1->T3, T2->T3, T3->T4, T3->T5, T4->T6, T5->T6) and durations [4, 6, 3, 5, 2, 4] minutes. Compute the minimum total completion time, critical path, and idle slack per core concisely.",
+    "scientific": "Explain concisely how Vulkan cooperative matrix multiply-accumulate (KHR_cooperative_matrix) interacts with shared local memory bank sizing and subgroup occupancy on tiled matrix kernels."
+  }
+}

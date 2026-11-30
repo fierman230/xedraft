@@ -1,0 +1,29 @@
+{
+  "upstream": {
+    "tag": "b12484",
+    "commit": "8b8ca4c98e03d1b9af474db3f00aa23e6918923c"
+  },
+  "patches_sha256": {
+    "0001-AG-008-opt-in-Xe2-MMVQ-rows-per-type-GGML_VK_HN_XE2_.patch": "a0a86aed39d347f84c5d8658ce80eb81c68f5aee0946e1ca75a5d583e17d9748",
+    "0002-AG-006-opt-in-Xe2-mat-mat-tile-override-GGML_VK_HN_X.patch": "0a45ae5f416d806f1d721f848cb27eef28a695d768c79a286df606420b7a717d",
+    "0003-AG-009-opt-in-HN_DISPATCH-pipeline-log-GGML_VK_HN_LO.patch": "2010692a8f17d68fe5c03084d46e00fab0de7045fd0fb2f23fc9b5ec958de62c",
+    "0004-AG-008-opt-in-Q6_K-MMVQ-A-block-reuse-across-columns.patch": "48dd79c37fc7374a4cc262626f689ac1b7eb4f0a10d2a9a0b1d82c5f375dbddc",
+    "0005-AG-009-opt-in-full-vocab-logits-in-completion-for-n_.patch": "e4038e537d7b5b40f1160ce912643fa9766201f101ed540ac8fe811c5768465e",
+    "0006-AG-006-opt-in-4-wide-Q6_K-mat-mat-A-load-spec-const-.patch": "911cd687ac8356baa234466440e2aec8171e00e812fcbff3c1c660f3e047cbf4",
+    "0007-AG-007-expA-opt-in-int8-cm1-MMQ-pipelines-on-Intel-X.patch": "a2320cf8ab5b9605b422db2b06f7db81594f8f91b401f6d45726d312b06a6690",
+    "0008-AG-007-Intel-Xe2-cm1-int-probe-fixes-only-with-GGML_.patch": "e196d1fc8674463389dfeb66a0deb7821deabd0f27b8ecd613a298115fdcd717",
+    "0009-AG-009-fix-full_logits-sampled-candidates-API-never-.patch": "1883b0e1fb583aa6c58aac85dc9edb611c874f96bcf60d6ed9a6f79020633fea",
+    "0010-AG-009-full_logits-use-numeric_limits-infinity-limit.patch": "6779ce6ded52cdfe7b66cab34b500260e2747bc25b5f253b6465c2ddd7ded7cc",
+    "0011-AG-006-opt-in-Xe2-quant-mul_mm-epilogue-staging-in-b.patch": "a6b063984a49b81cd482adab7edb740fe0406b636c9ddc01a2b859b2b0f7b5d8",
+    "0012-AG-006-opt-in-Q6_K-only-Xe2-large-tile-GGML_VK_HN_XE.patch": "7b441c8691638d4ed7b26db5efb0adac76e72687b0f5541e0242405549710ecb",
+    "0013-AG-006-Q6_K-large-tile-default-MIN_N-stock-large-BN-.patch": "cd58ee769cf3ecf7a10e8166c63620d67c40e95fbb17fd11dca5260b05f4771f",
+    "0014-AG-011-opt-in-reduced-vocabulary-Qwen3.5-MTP-draft-h.patch": "bad5730b631ae4fe75fabba5d9b7e8c29bf23edad9a81154ffc01ffa6c0c2288",
+    "0015-AG-011-draft-vocab-head-start-the-control-token-tail.patch": "3b194e43ff71ed33c164cdfcbd5df94d512372bec6cbb9a5a5d070ca43cf479e",
+    "0016-AG-012a-opt-in-multi-column-gated_delta_net-subgroup.patch": "93fe1e3a32ba0543fccb9b409543389c24708fa44054c5a7e5539f39fdaeb2aa"
+  },
+  "result_tree": "a438ed7e2b11c624361eab26b31a66444a77f1b5",
+  "expected_tree": "a438ed7e2b11c624361eab26b31a66444a77f1b5",
+  "method": "git am of the 16 patches onto a clean b12484 checkout (core.autocrlf=false), then git rev-parse HEAD^{tree}",
+  "result": "MATCH",
+  "checked": "2026-11-29"
+}

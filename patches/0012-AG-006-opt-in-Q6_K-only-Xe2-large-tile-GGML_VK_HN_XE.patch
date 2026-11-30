@@ -1,0 +1,126 @@
+From 74055bc8e141abd20a93e31e3c570c00dc1c96f5 Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sun, 29 Nov 2026 02:12:20 +0000
+Subject: [PATCH 12/17] [AG-006] opt-in Q6_K-only Xe2 large tile
+ (GGML_VK_HN_XE2_MMQ_TILE_Q6K, used for n >=
+ GGML_VK_HN_XE2_MMQ_TILE_Q6K_MIN_N, default BN; smaller n keeps the stock
+ large tile); default off
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h |  2 ++
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp     | 36 ++++++++++++++++++++----
+ 2 files changed, 32 insertions(+), 6 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index e19e2d029..4a3bdf8c4 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -271,6 +271,7 @@ struct vk_matmul_pipeline_pair {
+     vk_pipeline aligned;
+     uint32_t align;
+     uint32_t narrow_n_max = 0;
++    uint32_t hn_min_n = 0;  // HardwareNative AG-006: alternate large tile, used instead of l when n >= hn_min_n
+ };
+ 
+ struct vk_tile_config {
+@@ -278,6 +279,7 @@ struct vk_tile_config {
+     std::array<uint32_t, 3> wg_denoms;
+     uint32_t align;
+     uint32_t narrow_n_max = 0;
++    uint32_t hn_min_n = 0;
+ };
+ 
+ using matmul_tile_selector_t = std::function<uint32_t(
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 6728d654e..71030db08 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2095,6 +2095,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                           l_warptile_mmqid, m_warptile_mmqid, s_warptile_mmqid,
+                           l_warptile_mmqid_int, m_warptile_mmqid_int, s_warptile_mmqid_int,
+                           l_warptile_mmqid_int_k, m_warptile_mmqid_int_k, s_warptile_mmqid_int_k;
++    // HardwareNative AG-006: optional Q6_K-only large tile (GGML_VK_HN_XE2_MMQ_TILE_Q6K), used for n >= hn_q6k_min_n
++    std::vector<uint32_t> l_warptile_mmq_q6k;
++    std::array<uint32_t, 3> l_mmq_q6k_wg_denoms = { 0, 0, 0 };
++    uint32_t l_q6k_align = 0;
++    uint32_t hn_q6k_min_n = 0;
+     std::array<uint32_t, 3> l_wg_denoms, m_wg_denoms, s_wg_denoms,
+                             l_mmq_wg_denoms, m_mmq_wg_denoms, s_mmq_wg_denoms,
+                             l_mmq_wg_denoms_k, m_mmq_wg_denoms_k, s_mmq_wg_denoms_k,
+@@ -2313,6 +2318,14 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 try_hn_tile("GGML_VK_HN_XE2_MM_TILE",    l_warptile,     l_wg_denoms,     l_align, GGML_TYPE_F16,  16, false, false);
+                 l_align = std::max(l_warptile[3], l_warptile_mmq[3]);
+                 try_hn_tile("GGML_VK_HN_XE2_MMQ_M_TILE", m_warptile_mmq, m_mmq_wg_denoms, m_align, GGML_TYPE_Q6_K, 32, false, true);
++                try_hn_tile("GGML_VK_HN_XE2_MMQ_TILE_Q6K", l_warptile_mmq_q6k, l_mmq_q6k_wg_denoms, l_q6k_align, GGML_TYPE_Q6_K, 32, true, false);
++                if (!l_warptile_mmq_q6k.empty()) {
++                    // GGML_VK_HN_XE2_MMQ_TILE_Q6K_MIN_N=n (default BN): smaller n keeps the stock large tile
++                    const char * e = std::getenv("GGML_VK_HN_XE2_MMQ_TILE_Q6K_MIN_N");
++                    const unsigned long v = e ? std::strtoul(e, nullptr, 10) : 0;
++                    hn_q6k_min_n = (v > 0 && v <= 65536) ? (uint32_t) v : l_warptile_mmq_q6k[2];
++                    std::cerr << "ggml_vulkan[HN]: Q6_K large tile used for n >= " << hn_q6k_min_n << std::endl;
++                }
+             }
+         }
+ 
+@@ -2697,6 +2710,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 vk_matmul_pipeline_pair pair{};
+                 pair.align = tc.align;
+                 pair.narrow_n_max = tc.narrow_n_max;
++                pair.hn_min_n = tc.hn_min_n;
+                 std::string suffix = "_" + std::to_string(i);
+                 pair.unaligned = std::make_shared<vk_pipeline_struct>();
+                 if (create_aligned) {
+@@ -2734,7 +2748,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             enabled[2] = is_id ? device->mul_mat_id_l[type] : device->mul_mat_l[type];
+         }
+         for (size_t i = 0; i < configs.size(); i++) {
+-            if (configs[i].narrow_n_max != 0 || (i < 3 && enabled[i])) result.push_back(configs[i]);
++            if (configs[i].narrow_n_max != 0 || (i < 3 && enabled[i]) || (configs[i].hn_min_n != 0 && enabled[2])) result.push_back(configs[i]);
+         }
+         return result;
+     };
+@@ -2975,14 +2989,21 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             cm1_create({GGML_TYPE_BF16, GGML_TYPE_BF16, false, false}, tc_mm, "matmul_bf16", matmul_bf16_cm1_len, matmul_bf16_cm1_data, sizeof(vk_mat_mat_push_constants), 3);
+         }
+ #endif
++        std::vector<vk_tile_config> tc_mmq_q6k = tc_mmq;
++        if (!l_warptile_mmq_q6k.empty() && tc_mmq_q6k.size() == 3) {
++            vk_tile_config hn{ l_warptile_mmq_q6k, l_mmq_q6k_wg_denoms, l_q6k_align };
++            hn.hn_min_n = hn_q6k_min_n;
++            tc_mmq_q6k.push_back(hn);
++        }
+         for (const auto type : non_lut_quant_types) {
++            const auto & tcq = type == GGML_TYPE_Q6_K ? tc_mmq_q6k : tc_mmq;
+             if (device->coopmat_acc_f16_support) {
+-                cm1_create_quant({type, GGML_TYPE_F32, false, true},  tc_mmq, "matmul_quant_f32_f16acc", matmul_quant_f32_f16acc_cm1_len, matmul_quant_f32_f16acc_cm1_data, sizeof(vk_mat_mat_push_constants), 3);
+-                cm1_create_quant({type, GGML_TYPE_F16, false, true},  tc_mmq, "matmul_quant_f16_f16acc", matmul_quant_f16_f16acc_cm1_len, matmul_quant_f16_f16acc_cm1_data, sizeof(vk_mat_mat_push_constants), 3);
++                cm1_create_quant({type, GGML_TYPE_F32, false, true},  tcq, "matmul_quant_f32_f16acc", matmul_quant_f32_f16acc_cm1_len, matmul_quant_f32_f16acc_cm1_data, sizeof(vk_mat_mat_push_constants), 3);
++                cm1_create_quant({type, GGML_TYPE_F16, false, true},  tcq, "matmul_quant_f16_f16acc", matmul_quant_f16_f16acc_cm1_len, matmul_quant_f16_f16acc_cm1_data, sizeof(vk_mat_mat_push_constants), 3);
+             }
+             if (device->coopmat_acc_f32_support) {
+-                cm1_create_quant({type, GGML_TYPE_F32, false, false}, tc_mmq, "matmul_quant_f32",        matmul_quant_f32_cm1_len,        matmul_quant_f32_cm1_data,        sizeof(vk_mat_mat_push_constants), 3);
+-                cm1_create_quant({type, GGML_TYPE_F16, false, false}, tc_mmq, "matmul_quant_f16",        matmul_quant_f16_cm1_len,        matmul_quant_f16_cm1_data,        sizeof(vk_mat_mat_push_constants), 3);
++                cm1_create_quant({type, GGML_TYPE_F32, false, false}, tcq, "matmul_quant_f32",        matmul_quant_f32_cm1_len,        matmul_quant_f32_cm1_data,        sizeof(vk_mat_mat_push_constants), 3);
++                cm1_create_quant({type, GGML_TYPE_F16, false, false}, tcq, "matmul_quant_f16",        matmul_quant_f16_cm1_len,        matmul_quant_f16_cm1_data,        sizeof(vk_mat_mat_push_constants), 3);
+             }
+         }
+         // The _f16 variants provide the f16 B-type pipeline used when y_non_contig converts f32->f16.
+@@ -3399,10 +3420,13 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 if (configs[i].narrow_n_max != 0 && n <= configs[i].narrow_n_max) return i;
+             }
+             uint32_t last = (uint32_t)configs.size() - 1;
+-            while (last > 0 && configs[last].narrow_n_max != 0) --last;
++            while (last > 0 && (configs[last].narrow_n_max != 0 || configs[last].hn_min_n != 0)) --last;
+             if (last == 0 || m <= 32 || n <= 32) return 0;
+             if (last == 1) return 1;
+             if (m <= 64 || n <= 64) return 1;
++            for (uint32_t i = last + 1; i < configs.size(); ++i) {
++                if (configs[i].hn_min_n != 0 && n >= configs[i].hn_min_n) return i;
++            }
+             return last;
+         };
+         device->matmul_id_tile_selector = device->matmul_tile_selector;
+-- 
+2.56.1.windows.1
+

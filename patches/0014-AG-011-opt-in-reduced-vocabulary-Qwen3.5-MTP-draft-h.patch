@@ -1,0 +1,76 @@
+From dfb783e1d086a6f83f33c5233cebb41c57ed5cbc Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sun, 29 Nov 2026 02:25:00 +0000
+Subject: [PATCH 14/17] [AG-011] opt-in reduced-vocabulary Qwen3.5 MTP draft
+ head (HN_MTP_DRAFT_VOCAB=V: ids [0,V) + trailing control ids via views of the
+ LM head, -inf elsewhere; verifier keeps output exact); default off
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/models/qwen35.cpp | 50 ++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
+index 5b05fc63f..6f9099d72 100644
+--- a/src/models/qwen35.cpp
++++ b/src/models/qwen35.cpp
+@@ -662,7 +662,55 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
+     ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
+     ggml_tensor * head_s = layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : model.output_s;
+     GGML_ASSERT(head_w && "QWEN35 MTP: missing LM head (nextn.shared_head_head or model.output)");
+-    cur = build_lora_mm(head_w, cur, head_s);
++
++    // HardwareNative AG-011 (opt-in, default off): HN_MTP_DRAFT_VOCAB=V scores only token ids [0, V) plus the
++    // trailing control tokens; other ids get -inf. The verifier rejection-samples against this q, so output stays exact.
++    static const int64_t hn_draft_vocab = [] {
++        const char * e = getenv("HN_MTP_DRAFT_VOCAB");
++        return e ? (int64_t) strtoll(e, nullptr, 10) : (int64_t) 0;
++    }();
++    const int64_t n_vocab_head = head_w->ne[1];
++    int64_t hn_tail = 0;
++    if (hn_draft_vocab > 0) {
++        while (hn_tail < n_vocab_head &&
++               model.vocab.token_get_attr((llama_token) (n_vocab_head - 1 - hn_tail)) != LLAMA_TOKEN_ATTR_NORMAL) {
++            hn_tail++;
++        }
++    }
++    bool hn_head_lora = false;
++    if (loras) {
++        for (const auto & lora : *loras) {
++            hn_head_lora = hn_head_lora || lora.first->get_weight(head_w) != nullptr;
++        }
++    }
++    if (hn_draft_vocab > 0 && head_s == nullptr && !hn_head_lora && head_w->type != GGML_TYPE_NVFP4 &&
++        hn_draft_vocab + hn_tail < n_vocab_head) {
++        static bool logged = false;
++        if (!logged) {
++            logged = true;
++            LLAMA_LOG_INFO("%s: HN MTP draft head scores ids [0, %lld) + %lld control ids of %lld\n", __func__,
++                           (long long) hn_draft_vocab, (long long) hn_tail, (long long) n_vocab_head);
++        }
++        ggml_tensor * cur_mm = build_hadamard_input(head_w, cur);
++        ggml_tensor * w_pre  = ggml_view_2d(ctx0, head_w, head_w->ne[0], hn_draft_vocab, head_w->nb[1], 0);
++        ggml_tensor * l_pre  = ggml_mul_mat(ctx0, w_pre, cur_mm);
++        ggml_tensor * l_mid  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_vocab_head - hn_draft_vocab - hn_tail, cur->ne[1]), -INFINITY);
++        ggml_tensor * logits = ggml_concat(ctx0, l_pre, l_mid, 0);
++        if (prec_policy) {
++            prec_policy->apply(l_pre);
++        }
++        if (hn_tail > 0) {
++            ggml_tensor * w_tail = ggml_view_2d(ctx0, head_w, head_w->ne[0], hn_tail, head_w->nb[1], (n_vocab_head - hn_tail) * head_w->nb[1]);
++            ggml_tensor * l_tail = ggml_mul_mat(ctx0, w_tail, cur_mm);
++            if (prec_policy) {
++                prec_policy->apply(l_tail);
++            }
++            logits = ggml_concat(ctx0, logits, l_tail, 0);
++        }
++        cur = logits;
++    } else {
++        cur = build_lora_mm(head_w, cur, head_s);
++    }
+     cb(cur, "result_output", -1);
+ 
+     res->t_logits = cur;
+-- 
+2.56.1.windows.1
+

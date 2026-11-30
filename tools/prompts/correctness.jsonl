@@ -1,0 +1,8 @@
+{"id": "prose-01", "prompt": "The history of the printing press begins in the fifteenth century, when"}
+{"id": "code-01", "prompt": "def merge_sorted(a, b):\n    \"\"\"Merge two sorted lists into one sorted list.\"\"\"\n"}
+{"id": "code-02", "prompt": "// Rust: a function that returns the n-th Fibonacci number using iteration\nfn fib(n: u64) -> u64 {\n"}
+{"id": "math-01", "prompt": "Question: A train travels 180 km in 2.5 hours. What is its average speed in km/h?\nAnswer: Let's compute step by step."}
+{"id": "json-01", "prompt": "Here is a JSON object describing a book with title, author, year and isbn fields:\n{"}
+{"id": "cjk-01", "prompt": "请用简洁的语言解释什么是光合作用。光合作用是"}
+{"id": "sci-01", "prompt": "In human physiology, the renin-angiotensin-aldosterone system regulates blood pressure by"}
+{"id": "list-01", "prompt": "Ten common uses of a hash map in software engineering:\n1."}

@@ -1,0 +1,90 @@
+{
+  "what": "MTP draft acceptance per prompt from live traces (same prompts, seeds and caps), stock full draft vocabulary vs v1 98,304",
+  "rows": [
+    {
+      "prompt": "prose",
+      "lang": "en/code",
+      "stock_full_vocab": 0.55,
+      "tierB_reduced_vocab": 0.591,
+      "delta_points": 4.1
+    },
+    {
+      "prompt": "code",
+      "lang": "en/code",
+      "stock_full_vocab": 0.878,
+      "tierB_reduced_vocab": 0.878,
+      "delta_points": 0.0
+    },
+    {
+      "prompt": "json",
+      "lang": "en/code",
+      "stock_full_vocab": 0.773,
+      "tierB_reduced_vocab": 0.773,
+      "delta_points": 0.0
+    },
+    {
+      "prompt": "math",
+      "lang": "en/code",
+      "stock_full_vocab": 0.722,
+      "tierB_reduced_vocab": 0.722,
+      "delta_points": 0.0
+    },
+    {
+      "prompt": "list",
+      "lang": "en/code",
+      "stock_full_vocab": 0.828,
+      "tierB_reduced_vocab": 0.828,
+      "delta_points": 0.0
+    },
+    {
+      "prompt": "dialog",
+      "lang": "en/code",
+      "stock_full_vocab": 0.639,
+      "tierB_reduced_vocab": 0.639,
+      "delta_points": 0.0
+    },
+    {
+      "prompt": "german",
+      "lang": "de",
+      "stock_full_vocab": 0.57,
+      "tierB_reduced_vocab": 0.57,
+      "delta_points": 0.0
+    },
+    {
+      "prompt": "spanish",
+      "lang": "es",
+      "stock_full_vocab": 0.696,
+      "tierB_reduced_vocab": 0.696,
+      "delta_points": 0.0
+    },
+    {
+      "prompt": "chinese",
+      "lang": "zh",
+      "stock_full_vocab": 0.608,
+      "tierB_reduced_vocab": 0.282,
+      "delta_points": -32.6
+    },
+    {
+      "prompt": "sql",
+      "lang": "en/code",
+      "stock_full_vocab": 0.671,
+      "tierB_reduced_vocab": 0.671,
+      "delta_points": 0.0
+    },
+    {
+      "prompt": "story",
+      "lang": "en/code",
+      "stock_full_vocab": 0.492,
+      "tierB_reduced_vocab": 0.537,
+      "delta_points": 4.5
+    },
+    {
+      "prompt": "facts",
+      "lang": "en/code",
+      "stock_full_vocab": 0.664,
+      "tierB_reduced_vocab": 0.622,
+      "delta_points": -4.2
+    }
+  ],
+  "note": "tierB_reduced_vocab = v1. Speed check (n=2 per language, indicative only): zh about 22-27 tok/s v1 vs 28-40 stock MTP; en/de/es +13-18 % with v1"
+}

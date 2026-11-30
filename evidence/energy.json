@@ -1,0 +1,133 @@
+{
+  "scope": "B70 IGCL power domain 0 (GPU domain), gross counter delta over each arm's request window; not whole-board, host or wall energy; inter-request gaps inside the window included",
+  "arms": {
+    "Q1b stock_no_mtp control A": {
+      "decode": {
+        "tokens": 25071,
+        "window_s": 1273.2,
+        "j": 224836.4,
+        "j_per_token": 8.968,
+        "mean_gpu_domain_w": 176.6,
+        "server_busy_s": 1268.7,
+        "server_tok_s": 19.76
+      },
+      "prefill_cold": {
+        "tokens": 23040,
+        "window_s": 25.4,
+        "j": 4682.6,
+        "j_per_token": 0.2032,
+        "mean_gpu_domain_w": 184.4,
+        "server_busy_s": 23.7,
+        "server_tok_s": 971.15
+      }
+    },
+    "Q1b stock_mtp": {
+      "decode": {
+        "tokens": 25086,
+        "window_s": 704.6,
+        "j": 124863.1,
+        "j_per_token": 4.9774,
+        "mean_gpu_domain_w": 177.2,
+        "server_busy_s": 700.0,
+        "server_tok_s": 35.84
+      },
+      "prefill_cold": {
+        "tokens": 23040,
+        "window_s": 26.4,
+        "j": 4822.0,
+        "j_per_token": 0.2093,
+        "mean_gpu_domain_w": 182.4,
+        "server_busy_s": 24.8,
+        "server_tok_s": 930.46
+      }
+    },
+    "Q1b stock_no_mtp control B": {
+      "decode": {
+        "tokens": 25071,
+        "window_s": 1272.7,
+        "j": 224554.4,
+        "j_per_token": 8.9567,
+        "mean_gpu_domain_w": 176.4,
+        "server_busy_s": 1268.7,
+        "server_tok_s": 19.76
+      },
+      "prefill_cold": {
+        "tokens": 23040,
+        "window_s": 25.3,
+        "j": 4657.3,
+        "j_per_token": 0.2021,
+        "mean_gpu_domain_w": 184.1,
+        "server_busy_s": 23.8,
+        "server_tok_s": 968.7
+      }
+    },
+    "Q4b stock_mtp control A": {
+      "decode": {
+        "tokens": 25107,
+        "window_s": 680.4,
+        "j": 122005.5,
+        "j_per_token": 4.8594,
+        "mean_gpu_domain_w": 179.3,
+        "server_busy_s": 675.7,
+        "server_tok_s": 37.16
+      },
+      "prefill_cold": {
+        "tokens": 23040,
+        "window_s": 26.1,
+        "j": 4790.6,
+        "j_per_token": 0.2079,
+        "mean_gpu_domain_w": 183.3,
+        "server_busy_s": 24.6,
+        "server_tok_s": 937.41
+      }
+    },
+    "Q4b v1": {
+      "decode": {
+        "tokens": 25086,
+        "window_s": 596.1,
+        "j": 105389.9,
+        "j_per_token": 4.2011,
+        "mean_gpu_domain_w": 176.8,
+        "server_busy_s": 592.0,
+        "server_tok_s": 42.37
+      },
+      "prefill_cold": {
+        "tokens": 23040,
+        "window_s": 24.1,
+        "j": 4348.9,
+        "j_per_token": 0.1888,
+        "mean_gpu_domain_w": 180.7,
+        "server_busy_s": 22.4,
+        "server_tok_s": 1030.08
+      }
+    },
+    "Q4b stock_mtp control B": {
+      "decode": {
+        "tokens": 25113,
+        "window_s": 679.4,
+        "j": 121775.9,
+        "j_per_token": 4.8491,
+        "mean_gpu_domain_w": 179.3,
+        "server_busy_s": 674.7,
+        "server_tok_s": 37.22
+      },
+      "prefill_cold": {
+        "tokens": 23040,
+        "window_s": 26.1,
+        "j": 4805.2,
+        "j_per_token": 0.2086,
+        "mean_gpu_domain_w": 184.0,
+        "server_busy_s": 24.6,
+        "server_tok_s": 937.76
+      }
+    }
+  },
+  "v1_vs_matched_stock_mtp": {
+    "decode_j_per_token_pct": -13.5,
+    "mean_gpu_domain_power_pct": -1.4
+  },
+  "not_to_be_used": {
+    "v1_vs_stock_mtp_from_other_session_pct": -15.6
+  },
+  "interpretation": "Energy per decode token falls because each token takes less time at about the same GPU-domain power; it is not a power reduction and not a system or wall energy measurement."
+}

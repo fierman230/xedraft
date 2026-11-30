@@ -1,0 +1,98 @@
+{
+  "question": "are the qualified binaries reproducible from the published source?",
+  "answer": "The public patches replay to the intended source tree. The 1586 compared shader regions matched, with the last region excluded. All eight rebuilt file hashes differed; some host-code differences remain unattributed.",
+  "spirv_shaders_ggml_vulkan": {
+    "compared": 1586,
+    "ordered_identical": true,
+    "sha256_of_ordered_blob_hash_list": "d52a2fa689a33aa5e3e81fb7066cd15c4a29443014c48d0a2a5a14284c9556fc"
+  },
+  "machine_code_after_masking_addresses": {
+    "ggml.dll": {
+      "functions": [
+        317,
+        317
+      ],
+      "differing_chunks": [
+        0,
+        0
+      ]
+    },
+    "ggml-base.dll": {
+      "functions": [
+        3498,
+        3499
+      ],
+      "differing_chunks": [
+        3,
+        4
+      ]
+    },
+    "ggml-vulkan.dll": {
+      "functions": [
+        9321,
+        9321
+      ],
+      "differing_chunks": [
+        2,
+        2
+      ]
+    },
+    "llama.dll": {
+      "functions": [
+        13599,
+        13599
+      ],
+      "differing_chunks": [
+        11,
+        11
+      ]
+    },
+    "llama-common.dll": {
+      "functions": [
+        37637,
+        37637
+      ],
+      "differing_chunks": [
+        79,
+        79
+      ]
+    },
+    "llama-server-impl.dll": {
+      "functions": [
+        28729,
+        28729
+      ],
+      "differing_chunks": [
+        3,
+        3
+      ]
+    },
+    "llama-server.exe": {
+      "functions": [
+        34,
+        34
+      ],
+      "differing_chunks": [
+        0,
+        0
+      ]
+    },
+    "mtmd.dll": {
+      "functions": [
+        13607,
+        13607
+      ],
+      "differing_chunks": [
+        0,
+        0
+      ]
+    }
+  },
+  "toolchain": "MSVC 14.44.35207 /O2 /Ob2 /DNDEBUG, Ninja, CMake 4.4.4, Vulkan SDK 1.4.357.0",
+  "known_build_differences": [
+    "absolute source paths embedded via __FILE__ and bundled libraries",
+    "build commit string (qualified build: parent commit + '-dirty')",
+    "LLAMA_USE_PREBUILT_UI ON (qualified) vs OFF (clean rebuild)"
+  ],
+  "stage_layout": "official llama-b12484-bin-win-vulkan-x64.zip (sha256 7b3e8d08c7a309cc527be2074d73c4b9ecda76f9e021eae5feccb9fbb11f9595, 45 files unchanged) + 8 rebuilt modules"
+}

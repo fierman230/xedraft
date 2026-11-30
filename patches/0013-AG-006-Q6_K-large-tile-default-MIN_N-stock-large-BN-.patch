@@ -1,0 +1,32 @@
+From bde508b9752892a56dc8e23238f4de8308f5e48f Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sun, 29 Nov 2026 02:25:00 +0000
+Subject: [PATCH 13/17] [AG-006] Q6_K large tile default MIN_N = stock large BN
+ + 1 (partial-n screen: forced tile +56 % at n<=256, -6.2 % at n=384/448)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 71030db08..b230e0758 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2320,10 +2320,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 try_hn_tile("GGML_VK_HN_XE2_MMQ_M_TILE", m_warptile_mmq, m_mmq_wg_denoms, m_align, GGML_TYPE_Q6_K, 32, false, true);
+                 try_hn_tile("GGML_VK_HN_XE2_MMQ_TILE_Q6K", l_warptile_mmq_q6k, l_mmq_q6k_wg_denoms, l_q6k_align, GGML_TYPE_Q6_K, 32, true, false);
+                 if (!l_warptile_mmq_q6k.empty()) {
+-                    // GGML_VK_HN_XE2_MMQ_TILE_Q6K_MIN_N=n (default BN): smaller n keeps the stock large tile
++                    // GGML_VK_HN_XE2_MMQ_TILE_Q6K_MIN_N=n (default: stock large BN + 1, where stock needs a second
++                    // column block): smaller n keeps the stock large tile
+                     const char * e = std::getenv("GGML_VK_HN_XE2_MMQ_TILE_Q6K_MIN_N");
+                     const unsigned long v = e ? std::strtoul(e, nullptr, 10) : 0;
+-                    hn_q6k_min_n = (v > 0 && v <= 65536) ? (uint32_t) v : l_warptile_mmq_q6k[2];
++                    hn_q6k_min_n = (v > 0 && v <= 65536) ? (uint32_t) v : l_mmq_wg_denoms[1] + 1;
+                     std::cerr << "ggml_vulkan[HN]: Q6_K large tile used for n >= " << hn_q6k_min_n << std::endl;
+                 }
+             }
+-- 
+2.56.1.windows.1
+

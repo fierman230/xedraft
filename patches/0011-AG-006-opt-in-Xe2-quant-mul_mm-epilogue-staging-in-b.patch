@@ -1,0 +1,163 @@
+From fd7d9292286fc7c1d9244b461205d81b3275a0dc Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sun, 29 Nov 2026 01:30:18 +0000
+Subject: [PATCH 11/17] [AG-006] opt-in Xe2 quant mul_mm epilogue staging in
+ buf_b (spec const 16 HN_STAGE_ALIAS via GGML_VK_HN_XE2_MMQ_STAGE_ALIAS=1);
+ alias-aware shmem check admits BN=512 tiles; default off
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 37 ++++++++++++++++---
+ .../ggml-vulkan/vulkan-shaders/mul_mm.comp    | 34 ++++++++++++++---
+ 2 files changed, 61 insertions(+), 10 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 9bf554016..6728d654e 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1667,7 +1667,18 @@ static uint32_t ggml_vk_mul_mat_vec_max_cols(const vk_device & device) {
+     return device->coopmat2 && !device->disable_narrow_mul_mat ? 4u : mul_mat_vec_max_cols;
+ }
+ 
+-static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vector<uint32_t>& warptile, bool mul_mat_id, ggml_type src0_type) {
++// HardwareNative AG-006 (opt-in, default off): GGML_VK_HN_XE2_MMQ_STAGE_ALIAS=1 lets the quant mul_mm epilogue stage
++// tiles in buf_b (mul_mm.comp constantID=16), so coopmat_stage needs no shared memory. Intel Xe2 Windows coopmat only.
++static bool ggml_vk_hn_mmq_stage_alias(const vk_device& device) {
++    static const bool env = [] {
++        const char * e = getenv("GGML_VK_HN_XE2_MMQ_STAGE_ALIAS");
++        return e != nullptr && strcmp(e, "1") == 0;
++    }();
++    return env && device->architecture == vk_device_architecture::INTEL_XE2 && device->coopmat_support && device->fp16 &&
++           device->driver_id == vk::DriverId::eIntelProprietaryWindows;
++}
++
++static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vector<uint32_t>& warptile, bool mul_mat_id, ggml_type src0_type, bool hn_stage_alias = false) {
+ 
+     uint32_t lut_size = 0;
+     switch (src0_type) {
+@@ -1715,7 +1726,13 @@ static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vec
+ 
+     const uint32_t load_bufs = (warptile[1] + warptile[2]) * (warptile[3] + bank_conflict_offset) * type_size;
+     const uint32_t mmid_row_ids = mul_mat_id ? (warptile[2] * 2 * sizeof(uint16_t)) : 0;
+-    const uint32_t coopmat_stage = device->coopmat_support ? warptile[7] * warptile[8] * warps * sizeof(float) : 0;
++    uint32_t coopmat_stage = device->coopmat_support ? warptile[7] * warptile[8] * warps * sizeof(float) : 0;
++    if (hn_stage_alias && !mul_mat_id && coopmat_stage > 0) {
++        const uint32_t buf_b_size = warptile[2] * (warptile[3] + bank_conflict_offset) * type_size;
++        if (coopmat_stage <= buf_b_size) {
++            coopmat_stage = sizeof(float);  // one-element placeholder, staging lives in buf_b
++        }
++    }
+ 
+     const uint32_t total_size = load_bufs + mmid_row_ids + coopmat_stage + lut_size;
+     const bool supported = total_size <= device->properties.limits.maxComputeSharedMemorySize;
+@@ -2281,7 +2298,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                         return;
+                     }
+                     std::vector<uint32_t> cand = { bs, bm, bn, bk, wm, wn, wmiter, tm_l, tn_l, tk_l, warp };
+-                    if (!ggml_vk_matmul_shmem_support(device, cand, false, probe_type) ||
++                    const bool alias = ggml_is_quantized(probe_type) && ggml_vk_hn_mmq_stage_alias(device);
++                    if (!ggml_vk_matmul_shmem_support(device, cand, false, probe_type, alias) ||
+                         (check_id && !ggml_vk_matmul_shmem_support(device, cand, true, probe_type))) {
+                         std::cerr << "ggml_vulkan[HN]: tile exceeds shared memory in " << env_name << ": " << spec << std::endl;
+                         return;
+@@ -2310,10 +2328,10 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             if (!ggml_vk_matmul_shmem_support(device, s_warptile_mmq, false, t)) {
+                 std::cerr << "ggml_vulkan: Error: Shared memory size too small for matrix multiplication." << std::endl;
+                 throw std::runtime_error("Shared memory size too small for matrix multiplication.");
+-            } else if (!ggml_vk_matmul_shmem_support(device, m_warptile_mmq, false, t)) {
++            } else if (!ggml_vk_matmul_shmem_support(device, m_warptile_mmq, false, t, ggml_vk_hn_mmq_stage_alias(device))) {
+                 device->mul_mat_m[i] = false;
+                 device->mul_mat_l[i] = false;
+-            } else if (!ggml_vk_matmul_shmem_support(device, l_warptile_mmq, false, t)) {
++            } else if (!ggml_vk_matmul_shmem_support(device, l_warptile_mmq, false, t, ggml_vk_hn_mmq_stage_alias(device))) {
+                 device->mul_mat_l[i] = false;
+             }
+ 
+@@ -2616,6 +2634,15 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+         if (hn_q6k_vec4 && type == GGML_TYPE_Q6_K && spec.size() == 15) {
+             spec.push_back(1u);  // constantID=15: HN_Q6K_VEC4
+         }
++        // Alias only if buf_b (BN * BK/2 vec2 elements, pad 0 on this layout) holds the f32 stage of all subgroups.
++        const bool hn_alias_fits = spec.size() >= 15 && spec[10] != 0 &&
++                                   spec[2] * (spec[3] / 2) >= spec[7] * spec[8] * (spec[0] / spec[10]);
++        if (ggml_vk_hn_mmq_stage_alias(device) && hn_alias_fits && (spec.size() == 15 || spec.size() == 16)) {
++            if (spec.size() == 15) {
++                spec.push_back(0u);  // constantID=15: HN_Q6K_VEC4 default
++            }
++            spec.push_back(1u);  // constantID=16: HN_STAGE_ALIAS (ignored by mul_mat_id shaders)
++        }
+         return spec;
+     };
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
+index c5be5e7d0..18a7c7004 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
+@@ -197,13 +197,37 @@ const bool APPLY_SLM_A_RESHAPE = false;
+ #endif
+ #define SHMEM_STRIDE (BK / 2 + SHMEM_STRIDE_PAD)
+ 
++#if defined(COOPMAT) && defined(MULMAT_QUANT) && defined(FLOAT16) && !defined(MUL_MAT_ID)
++// HardwareNative AG-006 (opt-in, default 0): 1 = epilogue staging uses buf_b, which is dead after the K loop.
++// Host sets it via GGML_VK_HN_XE2_MMQ_STAGE_ALIAS=1 only if buf_b holds TM * TN * NUM_WARPS floats.
++#define HN_STAGE_ALIAS_SUPPORTED 1
++layout (constant_id = 16) const uint HN_STAGE_ALIAS = 0;
++#else
++const uint HN_STAGE_ALIAS = 0;
++#endif
++
+ shared FLOAT_TYPEV2 buf_a[BM * SHMEM_STRIDE];
+ shared FLOAT_TYPEV2 buf_b[BN * SHMEM_STRIDE];
+ 
+ #define NUM_WARPS (BLOCK_SIZE / WARP)
+ 
+ #ifdef COOPMAT
+-shared ACC_TYPE coopmat_stage[TM * TN * NUM_WARPS];
++shared ACC_TYPE coopmat_stage[TM * TN * NUM_WARPS - HN_STAGE_ALIAS * (TM * TN * NUM_WARPS - 1)];
++
++#ifdef HN_STAGE_ALIAS_SUPPORTED
++#ifdef ACC_TYPE_MAX
++// f16 accumulators: two per buf_b element
++#define HN_STAGE_STORE(M, OFS) if (HN_STAGE_ALIAS != 0) { coopMatStore(M, buf_b, (OFS) / 2, TM / 2, gl_CooperativeMatrixLayoutColumnMajor); } else { coopMatStore(M, coopmat_stage, OFS, TM, gl_CooperativeMatrixLayoutColumnMajor); }
++#define HN_STAGE_READ(I) (HN_STAGE_ALIAS != 0 ? buf_b[(I) / 2][(I) % 2] : coopmat_stage[I])
++#else
++// f32 accumulators: one per buf_b element
++#define HN_STAGE_STORE(M, OFS) if (HN_STAGE_ALIAS != 0) { coopMatStore(M, buf_b, OFS, TM, gl_CooperativeMatrixLayoutColumnMajor); } else { coopMatStore(M, coopmat_stage, OFS, TM, gl_CooperativeMatrixLayoutColumnMajor); }
++#define HN_STAGE_READ(I) (HN_STAGE_ALIAS != 0 ? uintBitsToFloat(packFloat2x16(buf_b[I])) : coopmat_stage[I])
++#endif
++#else
++#define HN_STAGE_STORE(M, OFS) coopMatStore(M, coopmat_stage, OFS, TM, gl_CooperativeMatrixLayoutColumnMajor);
++#define HN_STAGE_READ(I) coopmat_stage[I]
++#endif
+ #endif
+ 
+ #include "mul_mm_id_funcs.glsl"
+@@ -480,21 +504,21 @@ void main() {
+                 coopMatStore(cm_dtype, data_d, offsets + (dc + cm_col * TN) * p.stride_d + dr + cm_row * TM, p.stride_d, gl_CooperativeMatrixLayoutColumnMajor);
+             } else if (is_in_bounds) {
+                 // Full coopMat is within bounds, but stride_d is not aligned
+-                coopMatStore(sums[cm_col * cms_per_row + cm_row], coopmat_stage, warp_i * TM * TN, TM, gl_CooperativeMatrixLayoutColumnMajor);
++                HN_STAGE_STORE(sums[cm_col * cms_per_row + cm_row], warp_i * TM * TN)
+ 
+                 controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+                 [[unroll]] for (uint col = 0; col < TN; col += storestride) {
+-                    data_d[offsets + (dc + cm_col * TN + col + store_c) * p.stride_d + dr + cm_row * TM + store_r] = D_TYPE(coopmat_stage[warp_i * TM * TN + (col + store_c) * TM + store_r]);
++                    data_d[offsets + (dc + cm_col * TN + col + store_c) * p.stride_d + dr + cm_row * TM + store_r] = D_TYPE(HN_STAGE_READ(warp_i * TM * TN + (col + store_c) * TM + store_r));
+                 }
+                 controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+             } else if (dr + cm_row * TM < p.M && dc + cm_col * TN < p.N) {
+                 // Partial coopMat is within bounds
+-                coopMatStore(sums[cm_col * cms_per_row + cm_row], coopmat_stage, warp_i * TM * TN, TM, gl_CooperativeMatrixLayoutColumnMajor);
++                HN_STAGE_STORE(sums[cm_col * cms_per_row + cm_row], warp_i * TM * TN)
+ 
+                 controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+                 [[unroll]] for (uint col = 0; col < TN; col += storestride) {
+                     if (dr + cm_row * TM + store_r < p.M && dc + cm_col * TN + col + store_c < p.N) {
+-                        data_d[offsets + (dc + cm_col * TN + col + store_c) * p.stride_d + dr + cm_row * TM + store_r] = D_TYPE(coopmat_stage[warp_i * TM * TN + (col + store_c) * TM + store_r]);
++                        data_d[offsets + (dc + cm_col * TN + col + store_c) * p.stride_d + dr + cm_row * TM + store_r] = D_TYPE(HN_STAGE_READ(warp_i * TM * TN + (col + store_c) * TM + store_r));
+                     }
+                 }
+                 controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+-- 
+2.56.1.windows.1
+

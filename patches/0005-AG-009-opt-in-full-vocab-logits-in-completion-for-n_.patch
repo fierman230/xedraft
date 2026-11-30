@@ -1,0 +1,70 @@
+From 6b9e67e70f020822421cd820dc68f84cc5114508 Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sat, 28 Nov 2026 16:16:56 +0000
+Subject: [PATCH 05/17] [AG-009] opt-in full-vocab logits in /completion for
+ n_predict=1 probes (HN_FULL_LOGITS=1); default off
+
+---
+ tools/server/server-context.cpp | 15 +++++++++++++++
+ tools/server/server-task.cpp    |  4 ++++
+ tools/server/server-task.h      |  3 +++
+ 3 files changed, 22 insertions(+)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 6a57aa8ca..77c0f6c00 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2248,6 +2248,21 @@ private:
+                     cur[i].p
+                 });
+             }
++
++            // HardwareNative AG-009 (opt-in, default off): full-vocab logits for n_predict == 1 probes, only
++            // when the context holds the whole vocabulary row (no backend-sampled candidate subset).
++            static const bool hn_full_logits = [] {
++                const char * env = getenv("HN_FULL_LOGITS");
++                return env != nullptr && strcmp(env, "1") == 0;
++            }();
++            if (hn_full_logits && slot.task->params.n_predict == 1 &&
++                llama_get_sampled_candidates_ith(ctx_tgt, idx) == nullptr) {
++                const float * logits = llama_get_logits_ith(ctx_tgt, idx);
++                const int32_t n_vocab = llama_vocab_n_tokens(vocab);
++                if (logits != nullptr && llama_get_sampled_logits_count_ith(ctx_tgt, idx) == n_vocab) {
++                    result.hn_full_logits.assign(logits, logits + n_vocab);
++                }
++            }
+         }
+     }
+ 
+diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
+index 9b2ba5ac5..4bcc0b1d1 100644
+--- a/tools/server/server-task.cpp
++++ b/tools/server/server-task.cpp
+@@ -350,6 +350,10 @@ json server_task_result_cmpl_final::to_json_non_oaicompat() {
+     };
+     if (!stream && !probs_output.empty()) {
+         res["completion_probabilities"] = completion_token_output::probs_vector_to_json(probs_output, post_sampling_probs);
++        // HardwareNative AG-009 (opt-in): exact full-vocab logits for single-token probes.
++        if (probs_output.size() == 1 && !probs_output[0].hn_full_logits.empty()) {
++            res["full_logits"] = probs_output[0].hn_full_logits;
++        }
+     }
+     return response_fields.empty() ? res : json_get_nested_values(response_fields, res);
+ }
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index aa6b779ed..c4e9375ce 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -394,6 +394,9 @@ struct completion_token_output {
+         float prob;
+     };
+     std::vector<prob_info> probs;
++    // HardwareNative AG-009 (opt-in HN_FULL_LOGITS=1): raw pre-sampling logits over the full vocabulary for this
++    // token position, filled only for n_predict == 1 requests with n_probs > 0 and post_sampling_probs off.
++    std::vector<float> hn_full_logits;
+ 
+     json to_json(bool post_sampling_probs) const;
+ 
+-- 
+2.56.1.windows.1
+

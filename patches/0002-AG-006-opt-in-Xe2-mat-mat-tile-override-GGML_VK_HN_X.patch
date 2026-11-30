@@ -1,0 +1,133 @@
+From 7ef3067b404c62ff4e8e3160570bc69d2d247b09 Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sat, 28 Nov 2026 16:07:48 +0000
+Subject: [PATCH 02/17] [AG-006] opt-in Xe2 mat-mat tile override
+ (GGML_VK_HN_XE2_MM*_TILE) + split-K (GGML_VK_HN_XE2_SPLIT_K, env cached);
+ default off
+
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 101 +++++++++++++++++++++++++++
+ 1 file changed, 101 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 51c94f730..45f9585f9 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2183,6 +2183,63 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 l_warptile_mmq  = { 512, 128, 256, 32, 32, 32, 2, tm_l, tn_l, tk_l, 16 };
+                 l_mmq_wg_denoms = { 128, 256, 1 };
+                 l_align         = 32;  //set as BK
++
++                // HardwareNative AG-006: guarded runtime tile override for Xe2 autotuning.
++                // Format: "BS,BM,BN,BK,WM,WN,WMITER,WARP"
++                auto try_hn_tile = [&](const char * env_name, std::vector<uint32_t> & wt,
++                                       std::array<uint32_t, 3> & denoms, uint32_t & align,
++                                       ggml_type probe_type, uint32_t bk_align, bool set_align, bool check_id) {
++                    const char * spec = std::getenv(env_name);
++                    if (!spec || !spec[0]) {
++                        return;
++                    }
++                    uint32_t vals[8] = {};
++                    const char * p = spec;
++                    for (int idx = 0; idx < 8; ++idx) {
++                        char * end = nullptr;
++                        unsigned long parsed = std::strtoul(p, &end, 10);
++                        if (end == p || parsed == 0 || parsed > 4096) {
++                            std::cerr << "ggml_vulkan[HN]: invalid tile spec in " << env_name << ": " << spec << std::endl;
++                            return;
++                        }
++                        vals[idx] = (uint32_t) parsed;
++                        if (idx < 7) {
++                            if (*end != ',') {
++                                std::cerr << "ggml_vulkan[HN]: expected 8 comma values in " << env_name << ": " << spec << std::endl;
++                                return;
++                            }
++                            p = end + 1;
++                        } else if (*end != '\0') {
++                            std::cerr << "ggml_vulkan[HN]: trailing data in " << env_name << ": " << spec << std::endl;
++                            return;
++                        }
++                    }
++                    const uint32_t bs = vals[0], bm = vals[1], bn = vals[2], bk = vals[3];
++                    const uint32_t wm = vals[4], wn = vals[5], wmiter = vals[6], warp = vals[7];
++                    if ((warp != 16 && warp != 32) || (bm % wm) != 0 || (bn % wn) != 0 ||
++                        (bk % bk_align) != 0 || (bk % tk_l) != 0 || (wmiter != 1 && wmiter != 2) ||
++                        bs > device->properties.limits.maxComputeWorkGroupInvocations ||
++                        bs > device->properties.limits.maxComputeWorkGroupSize[0] ||
++                        (bm / wm) * (bn / wn) * warp != bs ||
++                        (wm % tm_l) != 0 || (wn % tn_l) != 0) {
++                        std::cerr << "ggml_vulkan[HN]: invalid tile geometry in " << env_name << ": " << spec << std::endl;
++                        return;
++                    }
++                    std::vector<uint32_t> cand = { bs, bm, bn, bk, wm, wn, wmiter, tm_l, tn_l, tk_l, warp };
++                    if (!ggml_vk_matmul_shmem_support(device, cand, false, probe_type) ||
++                        (check_id && !ggml_vk_matmul_shmem_support(device, cand, true, probe_type))) {
++                        std::cerr << "ggml_vulkan[HN]: tile exceeds shared memory in " << env_name << ": " << spec << std::endl;
++                        return;
++                    }
++                    wt = cand;
++                    denoms = { bm, bn, 1 };
++                    align = set_align ? bk : std::max(align, bk);
++                    std::cerr << "ggml_vulkan[HN]: applied " << env_name << "=" << spec << std::endl;
++                };
++                try_hn_tile("GGML_VK_HN_XE2_MMQ_TILE",   l_warptile_mmq, l_mmq_wg_denoms, l_align, GGML_TYPE_Q6_K, 32, true,  false);
++                try_hn_tile("GGML_VK_HN_XE2_MM_TILE",    l_warptile,     l_wg_denoms,     l_align, GGML_TYPE_F16,  16, false, false);
++                l_align = std::max(l_warptile[3], l_warptile_mmq[3]);
++                try_hn_tile("GGML_VK_HN_XE2_MMQ_M_TILE", m_warptile_mmq, m_mmq_wg_denoms, m_align, GGML_TYPE_Q6_K, 32, false, true);
+             }
+         }
+ 
+@@ -6421,6 +6478,50 @@ static uint32_t ggml_vk_guess_split_k(ggml_backend_vk_context * ctx, uint32_t m,
+         }
+     }
+ 
++    // HardwareNative AG-006: bounded Intel Xe2 split-K for wave-imbalanced high-K matrices (e.g. FFN-down 5120x512x17408).
++    // Placed before the 256-element nonempty-split clamp so every candidate stays strictly in bounds.
++    if (ctx->device->vendor_id == VK_VENDOR_ID_INTEL && k >= 4096) {
++        // Read once: this runs on every mat-mat dispatch during prefill.
++        static const std::string hn_sk_env = [] {
++            const char * e = std::getenv("GGML_VK_HN_XE2_SPLIT_K");
++            return std::string(e != nullptr ? e : "");
++        }();
++        const char * hn_sk = hn_sk_env.c_str();
++        if (hn_sk[0]) {
++            if (hn_sk[0] == 'a' && hn_sk[1] == 'u' && hn_sk[2] == 't' && hn_sk[3] == 'o' && hn_sk[4] == '\0') {
++                const uint32_t m_tiles = CEIL_DIV(m, pipeline->wg_denoms[0]);
++                const uint32_t n_tiles = CEIL_DIV(n, pipeline->wg_denoms[1]);
++                const uint32_t tiles = m_tiles * n_tiles;
++                const uint32_t sc = ctx->device->shader_core_count;
++                if (split_k == 1 && sc != 0 && (tiles % sc) != 0 && k >= 8192) {
++                    const uint32_t base_waves = (tiles + sc - 1u) / sc;
++                    const double base_util = double(tiles) / double(base_waves * sc);
++                    uint32_t best_sk = 1u;
++                    double best_util = base_util;
++                    for (uint32_t cand_sk = 2u; cand_sk <= 4u; ++cand_sk) {
++                        if (k / cand_sk < 2048u) {
++                            break;
++                        }
++                        const uint32_t tot_wgs = tiles * cand_sk;
++                        const uint32_t cand_waves = (tot_wgs + sc - 1u) / sc;
++                        const double cand_util = double(tot_wgs) / double(cand_waves * sc);
++                        if (cand_util > best_util + 0.10) {
++                            best_util = cand_util;
++                            best_sk = cand_sk;
++                        }
++                    }
++                    split_k = best_sk;
++                }
++            } else {
++                char * end = nullptr;
++                unsigned long forced = std::strtoul(hn_sk, &end, 10);
++                if (end != hn_sk && *end == '\0' && forced >= 1 && forced <= 8) {
++                    split_k = (uint32_t) forced;
++                }
++            }
++        }
++    }
++
+     // Each split starts on a 256-value boundary; keep the last split nonempty.
+     while (split_k > 1 && ROUNDUP_POW2(CEIL_DIV(uint64_t(k), split_k), 256) * (split_k - 1) >= k) {
+         --split_k;
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,95 @@
+{
+  "date": "2026-11-29",
+  "routes": {
+    "stock_mtp": "stock llama.cpp b12484 + MTP k=3",
+    "v1": "HardwareNative v1 (six switches) + MTP k=3",
+    "stock_no_mtp": "stock llama.cpp b12484, conventional decoding"
+  },
+  "settings": "Qwen3.8 27B Q6_K, ctx 65536, 1 slot, reasoning budget 768, temperature 1.0 / top-p 0.95 / top-k 20 for speed runs",
+  "verdict": "PASS",
+  "numerics_full_vocab_logits_70_rows": {
+    "stock_vs_stock": "70/70 byte-identical",
+    "stock_vs_v1_switches_unset": "70/70 byte-identical",
+    "v1_unset_vs_set": "70/70 byte-identical incl. widths 1-4, rollback, partial tile n=385, 4096 ctx; dispatch proven (tile alias, GDN wg2=4, MMVQ rows 2/4)",
+    "qualified_binaries_vs_instrumented_build_of_source_tree": "70/70 byte-identical",
+    "greedy_capture_v1_vs_stock_mtp": "8/8 sequences matched, including 465 generated token IDs. Stored log-probability delta 0.0.",
+    "live_mtp_traces": {
+      "stock_mtp": "widths 43/39/373, acceptance 241/118/96, full head only",
+      "v1": "widths 44/38/394, acceptance 238/122/116, reduced head only, candidates never in masked vocab; 16 of 1428 draft selections used the aligned high-ID tail, zero used the masked middle range"
+    },
+    "scope": "Corresponding execution paths across the recorded builds. Within the v1 candidate, sequential diagnostics matched 3/30 batched verification rows and 0/18 rollback rows byte for byte."
+  },
+  "quality_158_items_private_set": {
+    "scores_substantive_strict_reliable": {
+      "stock_no_mtp": "152/152/158",
+      "stock_mtp": "155/153/158",
+      "v1": "154/153/158"
+    },
+    "noninferiority_margin_points": -2.0,
+    "paired_bootstrap_lower_bounds": {
+      "v1_vs_stock_mtp": "-1.90 / -1.90",
+      "v1_vs_stock_no_mtp": "0.00 / -1.27"
+    },
+    "tool_or_reliability_losses": 0
+  },
+  "decode_median_tok_s_n5": {
+    "session_Q4b": {
+      "stock_mtp_control_A": {
+        "reasoning": 40.8,
+        "code": 36.15,
+        "scientific": 31.88,
+        "json": 40.87,
+        "prose": 36.84
+      },
+      "v1": {
+        "reasoning": 46.08,
+        "code": 41.67,
+        "scientific": 36.58,
+        "json": 51.52,
+        "prose": 40.96
+      },
+      "stock_mtp_control_B": {
+        "reasoning": 39.94,
+        "code": 37.44,
+        "scientific": 31.77,
+        "json": 43.91,
+        "prose": 36.13
+      },
+      "v1_gain_pct_vs_mean_of_control_medians": {
+        "prose": 12.3,
+        "code": 13.3,
+        "json": 21.5,
+        "reasoning": 14.1,
+        "scientific": 14.9
+      }
+    },
+    "session_Q1b": {
+      "stock_no_mtp_control_A": {
+        "reasoning": 19.7,
+        "code": 19.8,
+        "scientific": 19.8,
+        "json": 19.8,
+        "prose": 19.8
+      },
+      "stock_mtp": {
+        "reasoning": 38.6,
+        "code": 36.7,
+        "scientific": 30.5,
+        "json": 39,
+        "prose": 36.1
+      },
+      "stock_no_mtp_control_B": {
+        "reasoning": 19.8,
+        "code": 19.8,
+        "scientific": 19.8,
+        "json": 19.7,
+        "prose": 19.8
+      }
+    }
+  },
+  "prefill_cold_tok_s_512_4096": {
+    "v1": "930 / 1042",
+    "stock_mtp": "about 852 / 948",
+    "change": "+9.1 % / +9.9 %"
+  }
+}

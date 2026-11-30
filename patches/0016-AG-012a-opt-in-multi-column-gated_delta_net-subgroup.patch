@@ -1,0 +1,282 @@
+From c6cce919a2e3719b36292a2d8414074d6a036f51 Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sun, 29 Nov 2026 06:04:45 +0000
+Subject: [PATCH 16/17] [AG-012a] opt-in multi-column gated_delta_net subgroups
+ (GGML_VK_HN_XE2_GDN_COLS=C); default off
+
+gated_delta_net_hn.comp: each 16-lane subgroup carries C value columns of a head. Per column the arithmetic
+is the stock full-subgroup (nocluster) variant's: same lane->row mapping, accumulation order and subgroupAdd
+reductions. The k/q/g/beta loads of a token are shared by the C columns, so the 128 subgroups per head that
+reloaded identical k/q every token become 128/C. Pipeline swap only on Intel Xe2 Windows, when the stock
+layout is one column per full subgroup and C divides S_V; otherwise the stock pipelines are created unchanged.
+
+Also: GATED_DELTA_NET dispatch proof under GGML_VK_HN_LOG_PIPELINE=1, and test-backend-ops cases for the
+Qwen3.8-27B GDN layout (16 k-heads x 3 = 48 v-heads, d=128, K=4 rollback snapshots) in eval and perf modes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          |  34 ++++
+ .../vulkan-shaders/gated_delta_net_hn.comp    | 149 ++++++++++++++++++
+ .../vulkan-shaders/vulkan-shaders-gen.cpp     |   2 +
+ tests/test-backend-ops.cpp                    |   9 ++
+ 4 files changed, 194 insertions(+)
+ create mode 100644 ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_hn.comp
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index b230e0758..1dac36ebf 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1678,6 +1678,26 @@ static bool ggml_vk_hn_mmq_stage_alias(const vk_device& device) {
+            device->driver_id == vk::DriverId::eIntelProprietaryWindows;
+ }
+ 
++// HardwareNative AG-012a (opt-in, default off): GGML_VK_HN_XE2_GDN_COLS=C (power of two, 2..16) makes every
++// gated_delta_net subgroup carry C value columns (gated_delta_net_hn.comp). Per column the arithmetic is the stock
++// full-subgroup variant's; the k/q/g/beta loads of a token are shared by the C columns. Intel Xe2 Windows only;
++// unset, 0 or 1 = the stock pipelines, unchanged.
++static uint32_t ggml_vk_hn_gdn_cols(const vk_device& device) {
++    static const uint32_t env = [] {
++        const char * e = getenv("GGML_VK_HN_XE2_GDN_COLS");
++        if (e == nullptr) {
++            return 0u;
++        }
++        const long v = strtol(e, nullptr, 10);
++        return (v >= 2 && v <= 16 && (v & (v - 1)) == 0) ? (uint32_t) v : 0u;
++    }();
++    if (env == 0 || device->architecture != vk_device_architecture::INTEL_XE2 ||
++        device->driver_id != vk::DriverId::eIntelProprietaryWindows) {
++        return 0;
++    }
++    return env;
++}
++
+ static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vector<uint32_t>& warptile, bool mul_mat_id, ggml_type src0_type, bool hn_stage_alias = false) {
+ 
+     uint32_t lut_size = 0;
+@@ -4325,7 +4345,19 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             const uint32_t cols_per_wg = gdn_subgroup_size / lanes_per_column;
+             const std::array<uint32_t, 3> wg_denoms = {1u, 1u, cols_per_wg};
+ 
++            // HardwareNative AG-012a: multi-column subgroups replace the stock pipeline only when the stock layout is
++            // one column per full subgroup (cols_per_wg == 1, subgroup reduction) and C divides S_V.
++            const uint32_t hn_cols = ggml_vk_hn_gdn_cols(device);
++            const bool hn_gdn = hn_cols > 1 && use_subgroup_reduce && cols_per_wg == 1 && (S_V % hn_cols) == 0;
++
+             for (uint32_t kda = 0; kda < 2; kda++) {
++                if (hn_gdn) {
++                    ggml_vk_create_pipeline2(device, device->pipeline_gated_delta_net[si][kda],
++                        std::string(gdn_names[si][kda]) + "_hn" + std::to_string(hn_cols),
++                        gated_delta_net_hn_f32_len, gated_delta_net_hn_f32_data, "main", 7, sizeof(vk_op_gated_delta_net_push_constants),
++                        {1u, 1u, hn_cols}, {S_V, kda, gdn_subgroup_size, lanes_per_column, hn_cols}, 1, true, true, gdn_subgroup_size);
++                    continue;
++                }
+                 ggml_vk_create_pipeline(device, device->pipeline_gated_delta_net[si][kda],
+                     gdn_names[si][kda], gdn_len, gdn_data, "main", 7, sizeof(vk_op_gated_delta_net_push_constants),
+                     wg_denoms, {S_V, kda, gdn_subgroup_size, lanes_per_column}, 1, true, use_subgroup_ops, gdn_subgroup_size);
+@@ -11314,6 +11346,8 @@ void ggml_vk_gated_delta_net(ggml_backend_vk_context * ctx, vk_context& subctx,
+ 
+     vk_pipeline pipeline = ggml_vk_op_get_pipeline(ctx, dst->src[0], dst->src[1], dst->src[2], dst, dst->op);
+     GGML_ASSERT(pipeline != nullptr);
++    // HardwareNative AG-012a dispatch proof (GGML_VK_HN_LOG_PIPELINE=1 only): m = S_v, n = n_tokens, k = H.
++    ggml_vk_hn_log_pipeline("GATED_DELTA_NET", GGML_TYPE_F32, S_v, n_tokens, H, false, pipeline);
+ 
+     ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_hn.comp b/ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_hn.comp
+new file mode 100644
+index 000000000..57117a1d2
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_hn.comp
+@@ -0,0 +1,149 @@
++#version 450
++
++#extension GL_EXT_control_flow_attributes : require
++#extension GL_KHR_shader_subgroup_basic : enable
++#extension GL_KHR_shader_subgroup_arithmetic : enable
++
++// HardwareNative AG-012a (opt-in, default off; GGML_VK_HN_XE2_GDN_COLS): gated_delta_net.comp with HN_CPL value
++// columns per subgroup. For every column the arithmetic is the stock full-subgroup ("nocluster") variant's:
++// the same lane -> row mapping (row = r * LANES_PER_COLUMN + lane), the same per-lane accumulation order and the
++// same full-subgroup reductions, so results are expected to be bit-identical (verified end to end, AG-009 protocol).
++// What changes: the k/q/g/beta loads of a token are shared by the HN_CPL columns of a subgroup, which divides the
++// redundant per-column k/q traffic and the number of sequential subgroups per head by HN_CPL.
++// Host guarantees LANES_PER_COLUMN == SUBGROUP_SIZE (one column per subgroup in the stock layout) and
++// S_V % HN_CPL == 0, so no bounds checking is needed.
++layout(constant_id = 0) const uint S_V = 128;
++layout(constant_id = 1) const uint KDA = 0;
++layout(constant_id = 2) const uint SUBGROUP_SIZE = 32;
++layout(constant_id = 3) const uint LANES_PER_COLUMN = 32;
++layout(constant_id = 4) const uint HN_CPL = 4;
++
++const uint ROWS_PER_LANE = S_V / LANES_PER_COLUMN;
++
++layout(local_size_x_id = 2, local_size_y = 1, local_size_z = 1) in;
++
++layout(push_constant) uniform Parameters {
++    uint H;
++    uint n_tokens;
++    uint n_seqs;
++    uint s_off;
++    uint sq1, sq2, sq3;
++    uint sv1, sv2, sv3;
++    uint sb1, sb2, sb3;
++    uint neq1, rq3;
++    float scale;
++    uint K;
++};
++
++layout(binding = 0) readonly  buffer QBuf     { FLOAT_TYPE data_q[];     };
++layout(binding = 1) readonly  buffer KBuf     { FLOAT_TYPE data_k[];     };
++layout(binding = 2) readonly  buffer VBuf     { FLOAT_TYPE data_v[];     };
++layout(binding = 3) readonly  buffer GBuf     { FLOAT_TYPE data_g[];     };
++layout(binding = 4) readonly  buffer BetaBuf  { FLOAT_TYPE data_beta[];  };
++layout(binding = 5) readonly  buffer StateBuf { FLOAT_TYPE data_state[]; };
++layout(binding = 6)           buffer DstBuf   { FLOAT_TYPE data_dst[];   };
++
++void main() {
++    const uint head_id = gl_WorkGroupID.x;
++    const uint seq_id = gl_WorkGroupID.y;
++    const uint lane = gl_SubgroupInvocationID;
++    const uint col0 = gl_WorkGroupID.z * HN_CPL;
++
++    const uint iq1 = head_id % neq1;
++    const uint iq3 = seq_id / rq3;
++
++    const uint state_size = S_V * S_V;
++    // input state holds s0 only [S_v, S_v, H, n_seqs]: per-seq stride is H*D.
++    const uint state_in_base       = (seq_id * H + head_id) * state_size;
++    // output state layout per slot: same per-(seq,head) offset as the single-slot case.
++    const uint state_out_base      = (seq_id * H + head_id) * state_size;
++    const uint state_size_per_snap = state_size * H * n_seqs;
++
++    // s_shard[c * ROWS_PER_LANE + r] = state row (r * LANES_PER_COLUMN + lane) of column (col0 + c)
++    FLOAT_TYPE s_shard[HN_CPL * ROWS_PER_LANE];
++    [[unroll]] for (uint c = 0; c < HN_CPL; c++) {
++        [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
++            s_shard[c * ROWS_PER_LANE + r] = FLOAT_TYPE(data_state[state_in_base + (col0 + c) * S_V + r * LANES_PER_COLUMN + lane]);
++        }
++    }
++
++    // snapshot slot mapping: slot 0 = most recent state, slot s = s tokens back.
++    // When n_tokens < K, only slots 0..n_tokens-1 are written; older slots are caller-owned.
++
++    uint attn_off = (seq_id * n_tokens * H + head_id) * S_V;
++
++    for (uint t = 0; t < n_tokens; t++) {
++        const uint q_off = iq3 * sq3 + t * sq2 + iq1 * sq1;
++        const uint k_off = q_off;
++        const uint v_off = seq_id * sv3 + t * sv2 + head_id * sv1;
++        const uint gb_off = seq_id * sb3 + t * sb2 + head_id * sb1;
++        const FLOAT_TYPE beta_val = FLOAT_TYPE(data_beta[gb_off]);
++
++        FLOAT_TYPE k_reg[ROWS_PER_LANE];
++        FLOAT_TYPE q_reg[ROWS_PER_LANE];
++        [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
++            const uint i = r * LANES_PER_COLUMN + lane;
++            k_reg[r] = FLOAT_TYPE(data_k[k_off + i]);
++            q_reg[r] = FLOAT_TYPE(data_q[q_off + i]);
++        }
++
++        FLOAT_TYPE g_exp[ROWS_PER_LANE];
++        if (KDA == 0) {
++            const FLOAT_TYPE g_val = exp(FLOAT_TYPE(data_g[gb_off]));
++            [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
++                g_exp[r] = g_val;
++            }
++        } else {
++            const uint g_base = gb_off * S_V;
++            [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
++                const uint i = r * LANES_PER_COLUMN + lane;
++                g_exp[r] = exp(FLOAT_TYPE(data_g[g_base + i]));
++            }
++        }
++
++        [[unroll]] for (uint c = 0; c < HN_CPL; c++) {
++            const FLOAT_TYPE v_val = FLOAT_TYPE(data_v[v_off + col0 + c]);
++
++            FLOAT_TYPE kv_shard = 0.0;
++            [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
++                kv_shard += g_exp[r] * s_shard[c * ROWS_PER_LANE + r] * k_reg[r];
++            }
++            FLOAT_TYPE kv_col = subgroupAdd(kv_shard);
++
++            FLOAT_TYPE delta_col = (v_val - kv_col) * beta_val;
++
++            FLOAT_TYPE attn_partial = 0.0;
++            [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
++                s_shard[c * ROWS_PER_LANE + r] = g_exp[r] * s_shard[c * ROWS_PER_LANE + r] + k_reg[r] * delta_col;
++                attn_partial += s_shard[c * ROWS_PER_LANE + r] * q_reg[r];
++            }
++            FLOAT_TYPE attn_col = subgroupAdd(attn_partial);
++
++            if (lane == 0) {
++                data_dst[attn_off + col0 + c] = attn_col * scale;
++            }
++        }
++
++        attn_off += S_V * H;
++
++        if (K > 1u) {
++            const int target_slot = int(n_tokens) - 1 - int(t);
++            if (target_slot >= 0 && target_slot < int(K)) {
++                const uint slot_base = s_off + uint(target_slot) * state_size_per_snap + state_out_base;
++                [[unroll]] for (uint c = 0; c < HN_CPL; c++) {
++                    [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
++                        data_dst[slot_base + (col0 + c) * S_V + r * LANES_PER_COLUMN + lane] = s_shard[c * ROWS_PER_LANE + r];
++                    }
++                }
++            }
++        }
++    }
++
++    if (K == 1u) {
++        [[unroll]] for (uint c = 0; c < HN_CPL; c++) {
++            [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
++                data_dst[s_off + state_out_base + (col0 + c) * S_V + r * LANES_PER_COLUMN + lane] = s_shard[c * ROWS_PER_LANE + r];
++            }
++        }
++    }
++}
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 3952030fb..762f390e1 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -1178,6 +1178,8 @@ void process_shaders() {
+     string_to_spv("gated_delta_net_f32", "gated_delta_net.comp", merge_maps(base_dict, {{"FLOAT_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}, {"USE_SUBGROUP_CLUSTERED", "1"}}));
+     string_to_spv("gated_delta_net_f32_nocluster", "gated_delta_net.comp", merge_maps(base_dict, {{"FLOAT_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}, {"USE_SUBGROUP_CLUSTERED", "0"}}));
+     string_to_spv("gated_delta_net_f32_shmem", "gated_delta_net.comp", merge_maps(base_dict, {{"FLOAT_TYPE", "float"}, {"USE_SUBGROUP_ADD", "0"}, {"USE_SUBGROUP_CLUSTERED", "0"}}));
++    // HardwareNative AG-012a (opt-in, default off): multi-column subgroups, used only with GGML_VK_HN_XE2_GDN_COLS
++    string_to_spv("gated_delta_net_hn_f32", "gated_delta_net_hn.comp", merge_maps(base_dict, {{"FLOAT_TYPE", "float"}}));
+ 
+     string_to_spv("opt_step_adamw_f32", "opt_step_adamw.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
+     string_to_spv("opt_step_sgd_f32", "opt_step_sgd.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index a45d9bad5..bc48534ce 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -13516,6 +13516,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 8, 128,  4, 1, 1, false, false, /*K=*/4));
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64,   4, 2, 1, false, true,  /*K=*/4));
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 8, 32,   4, 2, 2, false, true,  /*K=*/4));
++    // HardwareNative AG-012a: Qwen3.8-27B layout (16 k-heads x 3 = 48 v-heads, d=128) with K=4, incl. K < n_tokens
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128,  4, 1, 3, false, false, /*K=*/4));
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128, 65, 1, 3, false, false, /*K=*/4));
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128, 65, 1, 3, true,  false, /*K=*/4));
+ 
+     // gdn + cache cpy fusion (K > 1)
+     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 32,   2, 1, 2));
+@@ -14151,6 +14155,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 128, 512, 1));  // 4h PP-512
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 128, 1024, 1)); // 4h PP-1024
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128, 64, 1, 1, false, true)); // KDA PP-64
++    // HardwareNative AG-012a: Qwen3.8-27B GDN layer shapes (16 k-heads, 48 v-heads, d=128; MTP k=3 -> K=4 snapshots)
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128, 512, 1, 3));                   // PP-512
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128, 512, 1, 3, false, false, 4));  // PP-512, K=4
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128,   4, 1, 3, false, false, 4));  // MTP verify n=4, K=4
++    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128,   1, 1, 3));                   // TG
+ 
+     // lightning_indexer
+     for (int kv : { 256, 4096, 65536 }) {
+-- 
+2.56.1.windows.1
+

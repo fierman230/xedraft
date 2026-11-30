@@ -1,0 +1,49 @@
+From 0223fef557da908704d904c4637528094c7851b5 Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sat, 28 Nov 2026 17:43:39 +0000
+Subject: [PATCH 09/17] [AG-009] fix full_logits: sampled-candidates API never
+ returns NULL (identity ids without backend sampling); map logits through ids
+
+---
+ tools/server/server-context.cpp | 19 +++++++++++++------
+ 1 file changed, 13 insertions(+), 6 deletions(-)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 77c0f6c00..06115f6c6 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2249,18 +2249,25 @@ private:
+                 });
+             }
+ 
+-            // HardwareNative AG-009 (opt-in, default off): full-vocab logits for n_predict == 1 probes, only
+-            // when the context holds the whole vocabulary row (no backend-sampled candidate subset).
++            // HardwareNative AG-009 (opt-in, default off): full-vocab logits for n_predict == 1 probes, only when
++            // the context holds a whole vocabulary row. llama_get_sampled_candidates_ith never returns NULL (without
++            // backend sampling it is the identity id list), so map logits through the ids instead of testing for NULL.
+             static const bool hn_full_logits = [] {
+                 const char * env = getenv("HN_FULL_LOGITS");
+                 return env != nullptr && strcmp(env, "1") == 0;
+             }();
+-            if (hn_full_logits && slot.task->params.n_predict == 1 &&
+-                llama_get_sampled_candidates_ith(ctx_tgt, idx) == nullptr) {
++            if (hn_full_logits && slot.task->params.n_predict == 1) {
+                 const float * logits = llama_get_logits_ith(ctx_tgt, idx);
++                const llama_token * ids = llama_get_sampled_candidates_ith(ctx_tgt, idx);
+                 const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+-                if (logits != nullptr && llama_get_sampled_logits_count_ith(ctx_tgt, idx) == n_vocab) {
+-                    result.hn_full_logits.assign(logits, logits + n_vocab);
++                if (logits != nullptr && (int64_t) llama_get_sampled_logits_count_ith(ctx_tgt, idx) == (int64_t) n_vocab) {
++                    result.hn_full_logits.assign(n_vocab, -INFINITY);
++                    for (int32_t i = 0; i < n_vocab; i++) {
++                        const llama_token t = ids != nullptr ? ids[i] : (llama_token) i;
++                        if (t >= 0 && t < n_vocab) {
++                            result.hn_full_logits[t] = logits[i];
++                        }
++                    }
+                 }
+             }
+         }
+-- 
+2.56.1.windows.1
+

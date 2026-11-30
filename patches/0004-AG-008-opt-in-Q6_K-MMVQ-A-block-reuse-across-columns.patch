@@ -1,0 +1,155 @@
+From 8adcda4da459c31a07dd4ed4a01c33b3ea57aa02 Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sat, 28 Nov 2026 16:14:22 +0000
+Subject: [PATCH 04/17] [AG-008] opt-in Q6_K MMVQ A-block reuse across columns
+ (spec const 3 via GGML_VK_HN_MMVQ_A_REUSE=1, n>=2); default off
+
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 17 +++++-
+ .../vulkan-shaders/mul_mat_vecq.comp          | 61 +++++++++++++++++--
+ .../vulkan-shaders/mul_mat_vecq_funcs.glsl    |  2 +
+ 3 files changed, 75 insertions(+), 5 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 8a149ced0..c308de65f 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1872,6 +1872,21 @@ static void ggml_vk_hn_log_pipeline(const char * op, ggml_type src0_type, uint64
+     }
+ }
+ 
++// HardwareNative AG-008 (opt-in, default off): GGML_VK_HN_MMVQ_A_REUSE=1 sets spec constant 3 of the Q6_K MMVQ
++// shader for >= 2 columns, selecting iter_reuse() (A block unpacked once per row, reused across columns).
++// Default: the stock 3-constant list is passed unchanged, so pipeline creation is identical to stock.
++static std::vector<uint32_t> ggml_vk_hn_mmvq_spec(const vk_device& device, ggml_type type, std::vector<uint32_t> spec) {
++    GGML_UNUSED(device);
++    static const bool a_reuse = [] {
++        const char * env = getenv("GGML_VK_HN_MMVQ_A_REUSE");
++        return env != nullptr && strcmp(env, "1") == 0;
++    }();
++    if (a_reuse && type == GGML_TYPE_Q6_K && spec.size() == 3 && spec[2] >= 2) {
++        spec.push_back(1u);
++    }
++    return spec;
++}
++
+ static bool ggml_vk_matmul_cm1_int_shmem_support(const vk_device& device, const std::vector<uint32_t>& warptile, bool mul_mat_id, ggml_type src0_type) {
+ 
+     bool kscales2 = false;    // two scale sets per block
+@@ -3484,7 +3499,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q3_K][i], "mul_mat_vec_q3_k_q8_1_f32", arr_dmmv_q3_k_q8_1_f32_len[reduc], arr_dmmv_q3_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q3_K, rm_int_n(1*rm_kq_int, i), i), 1, 1}, {wg_size_subgroup_int, ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q3_K, rm_int_n(1*rm_kq_int, i), i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q4_K][i], "mul_mat_vec_q4_k_q8_1_f32", arr_dmmv_q4_k_q8_1_f32_len[reduc], arr_dmmv_q4_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q4_K, rm_int_n(1*rm_kq_int, i), i), 1, 1}, {wg_size_subgroup_int, ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q4_K, rm_int_n(1*rm_kq_int, i), i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q5_K][i], "mul_mat_vec_q5_k_q8_1_f32", arr_dmmv_q5_k_q8_1_f32_len[reduc], arr_dmmv_q5_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q5_K, rm_int_n(1*rm_kq_int, i), i), 1, 1}, {wg_size_subgroup_int, ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q5_K, rm_int_n(1*rm_kq_int, i), i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q6_K][i], "mul_mat_vec_q6_k_q8_1_f32", arr_dmmv_q6_k_q8_1_f32_len[reduc], arr_dmmv_q6_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q6_K, rm_int_n(1*rm_kq_int, i), i), 1, 1}, {wg_size_subgroup_int, ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q6_K, rm_int_n(1*rm_kq_int, i), i), i+1}, 1, true, use_subgroups, subgroup_size_int);
++                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q6_K][i], "mul_mat_vec_q6_k_q8_1_f32", arr_dmmv_q6_k_q8_1_f32_len[reduc], arr_dmmv_q6_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q6_K, rm_int_n(1*rm_kq_int, i), i), 1, 1}, ggml_vk_hn_mmvq_spec(device, GGML_TYPE_Q6_K, {wg_size_subgroup_int, ggml_vk_hn_mmvq_rows(device, GGML_TYPE_Q6_K, rm_int_n(1*rm_kq_int, i), i), i+1}), 1, true, use_subgroups, subgroup_size_int);
+ 
+                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ1_S][i], "mul_mat_vec_iq1_s_q8_1_f32", arr_dmmv_iq1_s_q8_1_f32_len[reduc], arr_dmmv_iq1_s_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ1_M][i], "mul_mat_vec_iq1_m_q8_1_f32", arr_dmmv_iq1_m_q8_1_f32_len[reduc], arr_dmmv_iq1_m_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+index 3383aa88e..4e014de79 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+@@ -74,6 +74,59 @@ void iter(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const uint first_row, const
+     }
+ }
+ 
++#ifdef HN_HAS_A_REUSE
++// HardwareNative AG-008 (opt-in; spec constant 3, default 0 = stock iter()). The stock iter() loops columns
++// outside rows, so mmvq_dot_product reloads and re-unpacks the same A block once per column. iter_reuse()
++// loads B for all columns first, then unpacks each A block once per row and reuses it for every column.
++// Per (column, row) the block product expression and the accumulation order are those of iter().
++#if K_PER_ITER != 16 || QUANT_R == 2
++#error "iter_reuse assumes K_PER_ITER == 16 and QUANT_R != 2"
++#endif
++layout (constant_id = 3) const uint HN_A_REUSE = 0;
++
++void iter_reuse(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const uint first_row, const uint num_rows, const uint col, const uint b_qs_idx) {
++    int32_t bq[NUM_COLS][4];
++    float bd[NUM_COLS];
++    [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++        const uint b_block_idx = (j*p.batch_stride_b + col) / QUANT_K_Q8_1 + b_offset;
++        const uint b_block_idx_outer = b_block_idx / 4;
++        const uint b_block_idx_inner = b_block_idx % 4;
++        bd[j] = float(vec2(data_b[b_block_idx_outer].ds[b_block_idx_inner]).x);
++        [[unroll]] for (uint q = 0; q < 4; ++q) {
++            bq[j][q] = data_b[b_block_idx_outer].qs[b_block_idx_inner * 8 + b_qs_idx * 4 + q];
++        }
++    }
++
++    uint ibi = first_row*p.ncols;
++    [[unroll]] for (uint n = 0; n < num_rows; ++n) {
++        const uint a_block_idx = (ibi + col)/QUANT_K_Q8_1 + a_offset;
++        ibi += p.ncols;
++        const i32vec4 qs_a = repack4(a_block_idx, b_qs_idx * 4);
++        const float d_scale = get_d_scale(a_block_idx, b_qs_idx * 4);
++        [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++            int32_t q_sum = 0;
++            q_sum += dotPacked4x8EXT(qs_a.x, bq[j][0]);
++            q_sum += dotPacked4x8EXT(qs_a.y, bq[j][1]);
++            q_sum += dotPacked4x8EXT(qs_a.z, bq[j][2]);
++            q_sum += dotPacked4x8EXT(qs_a.w, bq[j][3]);
++            temp[j][n] += FLOAT_TYPE(bd[j] * float(d_scale) * float(q_sum));
++        }
++    }
++}
++#endif
++
++void iter_sel(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const uint first_row, const uint num_rows, const uint col, const uint b_qs_idx) {
++#ifdef HN_HAS_A_REUSE
++    if (HN_A_REUSE != 0) {
++        iter_reuse(temp, first_row, num_rows, col, b_qs_idx);
++    } else {
++        iter(temp, first_row, num_rows, col, b_qs_idx);
++    }
++#else
++    iter(temp, first_row, num_rows, col, b_qs_idx);
++#endif
++}
++
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     const uint tid = gl_LocalInvocationID.x;
+ 
+@@ -100,7 +153,7 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     while (num_iters >= 4) {
+         // Manually partially unroll the loop
+         [[unroll]] for (uint k = 0; k < 4; ++k) {
+-            iter(temp, first_row, num_rows, col, b_qs_idx);
++            iter_sel(temp, first_row, num_rows, col, b_qs_idx);
+             col += col_stride;
+         }
+ 
+@@ -109,15 +162,15 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+ 
+     if (num_iters >= 2) {
+         // Manually partially unroll the loop
+-        iter(temp, first_row, num_rows, col, b_qs_idx);
++        iter_sel(temp, first_row, num_rows, col, b_qs_idx);
+         col += col_stride;
+-        iter(temp, first_row, num_rows, col, b_qs_idx);
++        iter_sel(temp, first_row, num_rows, col, b_qs_idx);
+         col += col_stride;
+         num_iters -= 2;
+     }
+ 
+     if (num_iters > 0) {
+-        iter(temp, first_row, num_rows, col, b_qs_idx);
++        iter_sel(temp, first_row, num_rows, col, b_qs_idx);
+     }
+ 
+     reduce_result(temp, d_offset, first_row, num_rows, tid);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
+index 03c348bf9..d4d803457 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
+@@ -381,6 +381,8 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+ #endif
+ 
+ #if defined(DATA_A_Q6_K)
++// HardwareNative AG-008: mul_mat_vecq.comp may unpack each Q6_K A block once per row and reuse it across columns.
++#define HN_HAS_A_REUSE 1
+ // 2-byte loads for Q6_K blocks (210 bytes)
+ i32vec4 repack4(uint ib, uint iqs) {
+     const uint ib_k = ib / 8;
+-- 
+2.56.1.windows.1
+

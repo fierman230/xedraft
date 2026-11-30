@@ -1,0 +1,70 @@
+From 62d7b549ad9284bbbb06b98b8be81b698367c4ac Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sat, 28 Nov 2026 16:07:54 +0000
+Subject: [PATCH 03/17] [AG-009] opt-in HN_DISPATCH pipeline log
+ (GGML_VK_HN_LOG_PIPELINE=1), hand-merged after AG-008 helper; default off
+
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 32 ++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 45f9585f9..8a149ced0 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1844,6 +1844,34 @@ static uint32_t ggml_vk_hn_mmvq_rows(const vk_device& device, ggml_type type, ui
+     return rows[type];
+ }
+ 
++// HardwareNative AG-009 (opt-in, default off): log unique (op, src0_type, m, n, k, quantize_y, pipeline->name)
++// signatures once to stderr when GGML_VK_HN_LOG_PIPELINE=1 is set so AG-009 proves N=1 float vs MMVQ dispatch.
++static void ggml_vk_hn_log_pipeline(const char * op, ggml_type src0_type, uint64_t m, uint64_t n, uint64_t k, bool quantize_y, const vk_pipeline & pipeline) {
++    static const bool enabled = [] {
++        const char * env = std::getenv("GGML_VK_HN_LOG_PIPELINE");
++        return env != nullptr && env[0] != '\0' && strcmp(env, "0") != 0;
++    }();
++    if (!enabled || pipeline == nullptr) {
++        return;
++    }
++    const char * tn = ggml_type_name(src0_type);
++    std::string line = std::string("ggml_vulkan[HN_DISPATCH]: op=") + op +
++        " src0=" + (tn ? tn : "unknown") +
++        " m=" + std::to_string(m) +
++        " n=" + std::to_string(n) +
++        " k=" + std::to_string(k) +
++        " quantize_y=" + (quantize_y ? "1" : "0") +
++        " pipeline=" + pipeline->name;
++    static std::mutex log_mtx;
++    static std::vector<std::string> seen;
++    std::lock_guard<std::mutex> lock(log_mtx);
++    auto it = std::lower_bound(seen.begin(), seen.end(), line);
++    if (it == seen.end() || *it != line) {
++        seen.insert(it, line);
++        std::cerr << line << std::endl;
++    }
++}
++
+ static bool ggml_vk_matmul_cm1_int_shmem_support(const vk_device& device, const std::vector<uint32_t>& warptile, bool mul_mat_id, ggml_type src0_type) {
+ 
+     bool kscales2 = false;    // two scale sets per block
+@@ -7044,6 +7072,8 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
+     const uint64_t y_ne = padded_n * ne10 * ne12 * ne13;
+     const uint64_t d_ne = ggml_nelements(dst);
+ 
++    ggml_vk_hn_log_pipeline("mul_mat", src0->type, ne01, ne11, ne10, quantize_y, pipeline);
++
+     const bool narrow_n = mmp_map->back().narrow_n_max != 0 && ne11 <= mmp_map->back().narrow_n_max;
+     const uint32_t split_k = ggml_vk_guess_split_k(ctx, ne01, ne11, ne10, disable_split_k, pipeline, narrow_n);
+ 
+@@ -7527,6 +7557,8 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+         fusion_flags |= MAT_VEC_FUSION_FLAGS_BIAS1;
+     }
+ 
++    ggml_vk_hn_log_pipeline("mul_mat_vec", src0->type, ne01, ne11, ne10, quantize_y, dmmv);
++
+     ggml_pipeline_request_descriptor_sets(ctx, dmmv, CEIL_DIV(ne12 * ne13, ctx->device->properties.limits.maxComputeWorkGroupCount[1]));
+ 
+     uint32_t base_work_group_y = 0;
+-- 
+2.56.1.windows.1
+

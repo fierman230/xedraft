@@ -1,0 +1,11 @@
+# build output and local results never belong in the repository
+hn-build/
+results/
+*.jsonl
+!tools/prompts/*.jsonl
+*.gguf
+*.zip
+*.dll
+*.exe
+__pycache__/
+my-config.json

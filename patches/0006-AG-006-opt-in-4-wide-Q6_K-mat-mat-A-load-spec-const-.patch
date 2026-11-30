@@ -1,0 +1,97 @@
+From 6c2b2ff5ca2af12b6f5acb2b3b6e694921f40cdc Mon Sep 17 00:00:00 2001
+From: "HardwareNative (Claude)" <hn-local@localhost>
+Date: Sat, 28 Nov 2026 16:42:14 +0000
+Subject: [PATCH 06/17] [AG-006] opt-in 4-wide Q6_K mat-mat A load (spec const
+ 15 HN_Q6K_VEC4 via GGML_VK_HN_Q6K_MM_VEC4=1, Intel Windows coopmat spec
+ layout only); default off
+
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          |  9 +++++++
+ .../ggml-vulkan/vulkan-shaders/mul_mm.comp    |  6 +++++
+ .../vulkan-shaders/mul_mm_funcs.glsl          | 26 +++++++++++++++++++
+ 3 files changed, 41 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index c308de65f..55eeefabc 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2594,6 +2594,15 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             spec.push_back(0u);  // constantID=13: SHMEM_STRIDE_PAD = 0
+             spec.push_back(1u);  // constantID=14: APPLY_SLM_A_RESHAPE = true
+         }
++        // HardwareNative AG-006 (opt-in, default off): GGML_VK_HN_Q6K_MM_VEC4=1 -> constantID=15 HN_Q6K_VEC4 for Q6_K
++        // (4 weights per A load). Only appended when ids 11..14 are all present so the index maps to id 15.
++        static const bool hn_q6k_vec4 = [] {
++            const char * env = getenv("GGML_VK_HN_Q6K_MM_VEC4");
++            return env != nullptr && strcmp(env, "1") == 0;
++        }();
++        if (hn_q6k_vec4 && type == GGML_TYPE_Q6_K && spec.size() == 15) {
++            spec.push_back(1u);  // constantID=15: HN_Q6K_VEC4
++        }
+         return spec;
+     };
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
+index 19d37870b..c5be5e7d0 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp
+@@ -34,6 +34,10 @@
+ #ifdef MULMAT_QUANT
+ #include "ggml_type_ids.glsl"
+ layout (constant_id = 12) const uint MmTypeA = 0;
++// HardwareNative AG-006 (opt-in, default 0 = stock): dequantise Q6_K four weights per load_a_to_shmem call
++// instead of two (shared d/scale and index math; same per-element values). Set by the host only on Intel
++// Windows coopmat, where ids 11..14 are already present, via GGML_VK_HN_Q6K_MM_VEC4=1.
++layout (constant_id = 15) const uint HN_Q6K_VEC4 = 0;
+ #endif
+ 
+ #include "types.glsl"
+@@ -66,6 +70,8 @@ uint mm_load_vec_a() {
+     case GGML_TYPE_Q4_K:
+     case GGML_TYPE_Q5_K:
+         return 4u;
++    case GGML_TYPE_Q6_K:
++        return HN_Q6K_VEC4 != 0 ? 4u : 2u;
+     default:
+         return 2u;
+     }
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+index 588fb7354..6c3323d20 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+@@ -576,6 +576,32 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+ 
+         store_a(col, k_pair, FLOAT_TYPEV2(fma(d, q.x, m), fma(d, q.y, m)));
+         store_a(col, k_pair + 1, FLOAT_TYPEV2(fma(d, q.z, m), fma(d, q.w, m)));
++    } else if (MmTypeA == GGML_TYPE_Q6_K && HN_Q6K_VEC4 != 0) {
++        // HardwareNative AG-006: 4 consecutive weights per call. idx counts groups of 4 (64 per block); the pair
++        // iqs, iqs+1 (iqs even) shares n, b, qhshift and scale index, and reads adjacent ql/qh 16-bit words, so each
++        // element gets exactly the stock expression (float(q) - 32) * (d * scale).
++        const uint idx = pos_a + col * p.stride_a / mm_load_vec_a() + row;
++        const uint k_pair = row * mm_load_vec_a() / 2;
++
++        const uint ib = idx / 64;                   // 4 values per idx
++        const uint iqs = (idx % 64) * 2;            // 0,2,4..126 (2-value units)
++
++        const uint n = iqs / 64;                    // 0,1
++        const uint b = ((iqs % 64) / 32) * 4;       // 0,4
++        const uint is_b = (iqs % 16) / 8;           // 0,1
++        const uint qhshift = ((iqs % 64) / 16) * 2; // 0,2,4,6
++        const uint is = 8 * n + qhshift + is_b;     // 0..15
++        const uint qsi = n * 32 + (iqs % 32);       // 0..62, even
++        const uint qhi = n * 16 + (iqs % 16);       // 0..30, even
++
++        const float dscale = float(a_q6_k.data[ib].d) * float(a_q6_k.data[ib].scales[is]);
++
++        const uint ql = (uint(a_q6_k_p16.data[ib].ql[qsi]) | (uint(a_q6_k_p16.data[ib].ql[qsi + 1]) << 16));
++        const uint qh = (uint(a_q6_k_p16.data[ib].qh[qhi]) | (uint(a_q6_k_p16.data[ib].qh[qhi + 1]) << 16));
++        const vec4 q = (vec4(unpack8(((ql >> b) & 0x0F0F0F0F) | (((qh >> qhshift) & 0x03030303) << 4))) - 32) * dscale;
++
++        store_a(col, k_pair,     FLOAT_TYPEV2(q.x, q.y));
++        store_a(col, k_pair + 1, FLOAT_TYPEV2(q.z, q.w));
+     } else if (MmTypeA == GGML_TYPE_Q6_K) {
+         const uint idx = pos_a + col * p.stride_a / mm_load_vec_a() + row;
+         const uint k_pair = row * mm_load_vec_a() / 2;
+-- 
+2.56.1.windows.1
+
