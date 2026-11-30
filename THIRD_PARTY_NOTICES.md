@@ -2,6 +2,9 @@
 
 ## llama.cpp / ggml (code)
 
+The files in patches/ modify llama.cpp and contain portions of it; those portions
+remain under llama.cpp's MIT licence, reproduced in THIRD_PARTY_NOTICES.md.
+
 The patches in `patches/` are changes to llama.cpp at build `b12484` (commit `8b8ca4c98e03d1b9af474db3f00aa23e6918923c`, <https://github.com/ggml-org/llama.cpp>). Each patch contains context lines and modified lines of llama.cpp source. llama.cpp is distributed under the MIT licence:
 
 ```
